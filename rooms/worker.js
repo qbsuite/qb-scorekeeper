@@ -33,6 +33,10 @@
 //                  broadcast to everyone, sender included, as {t:'chat',
 //                  name, text}; capped at 300 chars, one per 250ms per
 //                  socket, never stored (late joiners see no history)
+//   any    -> DO : {t:'typing', text}       live text of an answer being typed
+//                  (additive, Nov 2026): to everyone but the sender as
+//                  {t:'typing', name, text}; 300 chars, one per 80ms per
+//                  socket, never stored
 //   DO -> client : {t:'welcome', snapshot, armed, roster}
 //                  {t:'join'|'leave', name, role}
 //                  {t:'buzz', name, u?}    winning buzz, buzzers close
@@ -332,6 +336,14 @@ export class RoomDO {
       att.chatAt = now;
       ws.serializeAttachment(att);
       this.broadcast({ t: 'chat', name: att.name, text });
+      return;
+    }
+    if (msg.t === 'typing') {
+      const now = Date.now();
+      if (now - (att.typingAt || 0) < 80) return;   // clients throttle to ~150ms
+      att.typingAt = now;
+      ws.serializeAttachment(att);
+      this.broadcast({ t: 'typing', name: att.name, text: String(msg.text ?? '').slice(0, 300) }, ws);
       return;
     }
 

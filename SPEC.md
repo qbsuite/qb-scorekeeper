@@ -248,6 +248,9 @@ for late joiners.
 - any→DO `{t:'chat', text}` (additive, Nov 2026): room chat, broadcast
   to everyone (sender included) as `{t:'chat', name, text}`; trimmed,
   capped at 300 chars, at most one per 250ms per socket, never stored.
+- any→DO `{t:'typing', text}` (additive, Nov 2026): the live text of an
+  answer being typed, to everyone but the sender as `{t:'typing', name,
+  text}`; 300 chars, at most one per 80ms per socket, never stored.
 - The armed flag lives in memory, mirrored onto every socket's
   attachment (which survives hibernation), not in storage: arm, disarm
   and the buzz that closes the gate cost no billed row writes.

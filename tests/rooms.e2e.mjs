@@ -140,6 +140,13 @@ const c3 = await host.next(m => m.t === 'chat', 'host gets the next chat');
 if (c3.text !== 'later') fail('flood guard let a fast message through: ' + c3.text);
 ok('chat relay + flood guard');
 
+// typing: to everyone but the sender
+p2.sendJson({ t: 'typing', text: 'Prokof' });
+const ty = await host.next(m => m.t === 'typing', 'host gets typing');
+if (ty.name !== 'Sam' || ty.text !== 'Prokof') fail('bad typing relay: ' + JSON.stringify(ty));
+if (await p2.next(m => m.t === 'typing', 'no echo', 300).then(() => true, () => false)) fail('typing echoed to its sender');
+ok('typing relay (no echo)');
+
 // question log relay
 host.sendJson({ t: 'qlog', qlog: [{ label: 'TU 1', question: 'Who?', answer: 'X', summary: 'Kim +10' }] });
 await p2.next(m => m.t === 'qlog' && m.qlog.length === 1, 'p2 gets qlog');
