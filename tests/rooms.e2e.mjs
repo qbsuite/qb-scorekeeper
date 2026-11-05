@@ -80,7 +80,17 @@ host.sendJson({ t: 'arm' });
 await p2.next(m => m.t === 'arm', 'p2 re-armed');
 p2.sendJson({ t: 'buzz' });
 const b2 = await host.next(m => m.t === 'buzz' && m.name === 'Sam', 'Sam buzz');
+if ('u' in b2) fail('position-less buzz must not grow a u field: ' + JSON.stringify(b2));
 ok('re-arm cycle');
+
+// optional claimed position (reader rooms): relayed on pending + winner
+host.sendJson({ t: 'arm' });
+await p1.next(m => m.t === 'arm', 'p1 re-armed for u');
+p1.sendJson({ t: 'buzz', u: 42 });
+const bp = await host.next(m => m.t === 'buzz_pending' && m.name === 'Kim', 'pending with u');
+const bu = await host.next(m => m.t === 'buzz' && m.name === 'Kim', 'winner with u');
+if (bp.u !== 42 || bu.u !== 42) fail('claimed position not relayed: ' + JSON.stringify([bp, bu]));
+ok('buzz position relay');
 
 // typed answer -> host relay (name attached server-side), verdict back
 p2.sendJson({ t: 'answer', text: 'Douglass' });

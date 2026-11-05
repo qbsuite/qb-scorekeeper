@@ -228,6 +228,13 @@ for late joiners.
   RTT probe, and `{t:'answer', text}` — a typed answer, relayed to
   hosts as `{t:'answer', name, text}` (capped at 300 chars; the host
   app drops answers from anyone but the pending buzzer).
+  A buzz may carry an optional claimed position `{t:'buzz', u}` (a
+  non-negative integer reveal-unit index; additive, Nov 2026): the DO
+  relays it untouched as `u` on `buzz_pending` and the winning `buzz`,
+  and omits the field entirely for position-less buzzes, so existing
+  consumers see identical frames. Used by library-of-stock's reader
+  rooms, where every player watches the text reveal and the host
+  credits (and clamps) the position the buzzer saw.
 - **Latency-equalized arbitration**: the DO pings players (`{t:'ping',
   n, ts}`, on join + each arm) and keeps a per-connection median RTT.
   The first buzz while armed disarms atomically (DO messages are

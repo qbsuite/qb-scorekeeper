@@ -10,7 +10,10 @@
 // (buzz); the host relays state and arms/disarms the buzzers.
 //
 // Protocol (all JSON text frames):
-//   player -> DO : {t:'buzz'}
+//   player -> DO : {t:'buzz', u?}          u = the buzzer's own reveal-unit
+//                  index (optional, additive): relayed untouched on
+//                  buzz_pending/buzz so a host whose players watch the text
+//                  credit the position each player SAW (the host clamps it)
 //                  {t:'answer', text}      typed answer, relayed to hosts
 //                  {t:'pong', n, ts}       echo of a ping (RTT sample)
 //   host   -> DO : {t:'state', snapshot}   display snapshot, stored + fanned out
@@ -21,13 +24,13 @@
 //                  sockets closed, storage wiped (code returns to the pool)
 //   DO -> client : {t:'welcome', snapshot, armed, roster}
 //                  {t:'join'|'leave', name, role}
-//                  {t:'buzz', name}        winning buzz, buzzers close
+//                  {t:'buzz', name, u?}    winning buzz, buzzers close
 //                  {t:'rejected'}          buzz while closed / lost the race (only to sender)
 //                  {t:'state', snapshot} / {t:'arm'} / {t:'disarm'}
 //                  {t:'answer_result', name, result, prompt?}
 //   DO -> host   : {t:'answer', name, text} a player's typed answer
 //   DO -> player : {t:'ping', n, ts}       RTT probe (sent on join + each arm)
-//   DO -> all    : {t:'buzz_pending', name} FIRST arrival, sent the instant
+//   DO -> all    : {t:'buzz_pending', name, u?} FIRST arrival, sent the instant
 //                  the collection window opens — moderators stop reading and
 //                  broadcasting phones pause audio on this; the equalized
 //                  winner ({t:'buzz'}) may differ and follows at window close
@@ -74,6 +77,10 @@ const CORS = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
 };
+
+// Attach a buzz's claimed position only when the client sent one, so the
+// frames old consumers see are byte-identical to before.
+const withU = (m, u) => (u == null ? m : { ...m, u });
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 
@@ -252,7 +259,7 @@ export class RoomDO {
     for (const c of cands.slice(1)) {
       try { c.ws.send(JSON.stringify({ t: 'rejected' })); } catch (e) { /* closing */ }
     }
-    this.broadcast({ t: 'buzz', name: cands[0].name });
+    this.broadcast(withU({ t: 'buzz', name: cands[0].name }, cands[0].u));
   }
 
   broadcast(obj, except = null) {
@@ -311,9 +318,10 @@ export class RoomDO {
       }
       if (msg.t !== 'buzz') return;
       const now = Date.now();
+      const u = Number.isInteger(msg.u) && msg.u >= 0 ? msg.u : null;
       if (this.pending) {
         // A window is open: this buzz competes on estimated press time.
-        this.pending.push({ ws, name: att.name, adj: now - this.compOf(att) });
+        this.pending.push({ ws, name: att.name, u, adj: now - this.compOf(att) });
         return;
       }
       // Atomic window-open: the DO processes messages serially (and the
@@ -323,12 +331,12 @@ export class RoomDO {
       const armed = await this.ctx.storage.get('armed');
       if (!armed) { ws.send(JSON.stringify({ t: 'rejected' })); return; }
       await this.ctx.storage.put('armed', false);
-      this.pending = [{ ws, name: att.name, adj: now - this.compOf(att) }];
+      this.pending = [{ ws, name: att.name, u, adj: now - this.compOf(att) }];
       // Everyone hears about the FIRST arrival immediately — the
       // moderator must stop reading now, and broadcasting phones pause
       // their audio on the same signal (no host round trip, no lag
       // compensation); the equalized winner follows at window close.
-      this.broadcast({ t: 'buzz_pending', name: att.name });
+      this.broadcast(withU({ t: 'buzz_pending', name: att.name }, u));
       setTimeout(() => this.resolveBuzz(), this.buzzWindow());
       return;
     }
