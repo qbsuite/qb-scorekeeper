@@ -116,6 +116,30 @@ if (w3.snapshot?.label !== 'TU 1') fail('store:false snapshot was persisted: ' +
 if (w3.armed !== false) fail('late joiner should see closed buzzers: ' + w3.armed);
 ok('store:false state is not persisted');
 
+// player -> host request relay (name attached; oversized payloads dropped)
+p2.sendJson({ t: 'request', data: { op: 'next', qn: 3 } });
+const rq = await host.next(m => m.t === 'request', 'host gets request');
+if (rq.name !== 'Sam' || rq.data?.op !== 'next' || rq.data?.qn !== 3) fail('bad request relay: ' + JSON.stringify(rq));
+p2.sendJson({ t: 'request', data: { pad: 'x'.repeat(9000) } });
+p2.sendJson({ t: 'request', data: { op: 'after' } });
+const rq2 = await host.next(m => m.t === 'request', 'host gets the next request');
+if (rq2.data?.op !== 'after') fail('oversized request was relayed: ' + JSON.stringify(rq2).slice(0, 80));
+ok('request relay');
+
+// chat: broadcast to everyone incl. the sender, trimmed, flood-guarded
+p2.sendJson({ t: 'chat', text: '  hello room  ' });
+const [c1, c2] = await Promise.all([
+  host.next(m => m.t === 'chat', 'host gets chat'),
+  p2.next(m => m.t === 'chat', 'sender gets its own chat'),
+]);
+if (c1.name !== 'Sam' || c1.text !== 'hello room' || c2.text !== 'hello room') fail('bad chat relay: ' + JSON.stringify([c1, c2]));
+p2.sendJson({ t: 'chat', text: 'spam' });   // inside 250ms of the last: dropped
+await sleep(300);
+p2.sendJson({ t: 'chat', text: 'later' });
+const c3 = await host.next(m => m.t === 'chat', 'host gets the next chat');
+if (c3.text !== 'later') fail('flood guard let a fast message through: ' + c3.text);
+ok('chat relay + flood guard');
+
 // question log relay
 host.sendJson({ t: 'qlog', qlog: [{ label: 'TU 1', question: 'Who?', answer: 'X', summary: 'Kim +10' }] });
 await p2.next(m => m.t === 'qlog' && m.qlog.length === 1, 'p2 gets qlog');

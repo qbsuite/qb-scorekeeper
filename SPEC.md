@@ -240,6 +240,14 @@ for late joiners.
   their current state whenever a player joins (the library-of-stock
   reader does), so the DO keeps no copy and a late joiner's `welcome`
   carries no snapshot. Omitted or true: stored as before.
+- player→DO `{t:'request', data}` (additive, Nov 2026): an opaque ask
+  for the host, relayed to hosts as `{t:'request', name, data}` (dropped
+  over 8 KB). The library-of-stock reader uses it so any player can
+  start/advance/skip/pause and change the room's settings; the host
+  decides what to honor.
+- any→DO `{t:'chat', text}` (additive, Nov 2026): room chat, broadcast
+  to everyone (sender included) as `{t:'chat', name, text}`; trimmed,
+  capped at 300 chars, at most one per 250ms per socket, never stored.
 - The armed flag lives in memory, mirrored onto every socket's
   attachment (which survives hibernation), not in storage: arm, disarm
   and the buzz that closes the gate cost no billed row writes.

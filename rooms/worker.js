@@ -15,6 +15,10 @@
 //                  buzz_pending/buzz so a host whose players watch the text
 //                  credit the position each player SAW (the host clamps it)
 //                  {t:'answer', text}      typed answer, relayed to hosts
+//                  {t:'request', data}     anything a player asks the host to
+//                  do (additive, Nov 2026 — the reader's shared controls:
+//                  next/skip/pause, settings), relayed to hosts as
+//                  {t:'request', name, data}; payloads over 8 KB dropped
 //                  {t:'pong', n, ts}       echo of a ping (RTT sample)
 //   host   -> DO : {t:'state', snapshot, store?} display snapshot, stored + fanned
 //                  out; store:false skips the storage write (additive, Nov
@@ -25,6 +29,10 @@
 //                  typed answer, broadcast to everyone
 //                  {t:'close'}             end the room: {t:'closed'} broadcast,
 //                  sockets closed, storage wiped (code returns to the pool)
+//   any    -> DO : {t:'chat', text}         room chat (additive, Nov 2026):
+//                  broadcast to everyone, sender included, as {t:'chat',
+//                  name, text}; capped at 300 chars, one per 250ms per
+//                  socket, never stored (late joiners see no history)
 //   DO -> client : {t:'welcome', snapshot, armed, roster}
 //                  {t:'join'|'leave', name, role}
 //                  {t:'buzz', name, u?}    winning buzz, buzzers close
@@ -317,6 +325,16 @@ export class RoomDO {
     const att = ws.deserializeAttachment() || {};
     await this.touch();
 
+    if (msg.t === 'chat') {
+      const text = String(msg.text ?? '').trim().slice(0, 300);
+      const now = Date.now();
+      if (!text || now - (att.chatAt || 0) < 250) return;   // flood guard
+      att.chatAt = now;
+      ws.serializeAttachment(att);
+      this.broadcast({ t: 'chat', name: att.name, text });
+      return;
+    }
+
     if (att.role === 'player') {
       if (msg.t === 'pong') {
         // RTT sample. The nonce check stops stale/replayed pongs from
@@ -335,6 +353,12 @@ export class RoomDO {
         // host app, so this is a pure relay; hosts drop answers from
         // anyone who doesn't hold the pending buzz.
         this.sendToHosts({ t: 'answer', name: att.name, text: String(msg.text ?? '').slice(0, 300) });
+        return;
+      }
+      if (msg.t === 'request') {
+        // Opaque player -> host ask; the host decides what it means.
+        const data = msg.data ?? null;
+        if (JSON.stringify(data).length <= 8192) this.sendToHosts({ t: 'request', name: att.name, data });
         return;
       }
       if (msg.t === 'sync') {
