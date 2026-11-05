@@ -87,8 +87,9 @@ ok('re-arm cycle');
 host.sendJson({ t: 'arm' });
 await p1.next(m => m.t === 'arm', 'p1 re-armed for u');
 p1.sendJson({ t: 'buzz', u: 42 });
-const bp = await host.next(m => m.t === 'buzz_pending' && m.name === 'Kim', 'pending with u');
-const bu = await host.next(m => m.t === 'buzz' && m.name === 'Kim', 'winner with u');
+// (match on u: earlier position-less Kim frames may still be queued)
+const bp = await host.next(m => m.t === 'buzz_pending' && m.name === 'Kim' && 'u' in m, 'pending with u');
+const bu = await host.next(m => m.t === 'buzz' && m.name === 'Kim' && 'u' in m, 'winner with u');
 if (bp.u !== 42 || bu.u !== 42) fail('claimed position not relayed: ' + JSON.stringify([bp, bu]));
 ok('buzz position relay');
 
@@ -104,6 +105,16 @@ await host.next(m => m.t === 'answer' && m.text === 'Frederick Douglass', 'host 
 host.sendJson({ t: 'answer_result', name: 'Sam', result: 'correct' });
 await p2.next(m => m.t === 'answer_result' && m.result === 'correct', 'p2 gets verdict');
 ok('typed answer relay + prompt round-trip');
+
+// store:false — relayed live but not persisted, so a later joiner's
+// welcome still carries the last STORED snapshot (TU 1), not this one
+host.sendJson({ t: 'state', snapshot: { label: 'ephemeral' }, store: false });
+await p2.next(m => m.t === 'state' && m.snapshot.label === 'ephemeral', 'p2 gets ephemeral state');
+const p3 = await connect(code, 'Lee', 'player');
+const w3 = await p3.next(m => m.t === 'welcome', 'p3 welcome');
+if (w3.snapshot?.label !== 'TU 1') fail('store:false snapshot was persisted: ' + JSON.stringify(w3.snapshot));
+if (w3.armed !== false) fail('late joiner should see closed buzzers: ' + w3.armed);
+ok('store:false state is not persisted');
 
 // question log relay
 host.sendJson({ t: 'qlog', qlog: [{ label: 'TU 1', question: 'Who?', answer: 'X', summary: 'Kim +10' }] });

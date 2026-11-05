@@ -16,7 +16,10 @@
 //                  credit the position each player SAW (the host clamps it)
 //                  {t:'answer', text}      typed answer, relayed to hosts
 //                  {t:'pong', n, ts}       echo of a ping (RTT sample)
-//   host   -> DO : {t:'state', snapshot}   display snapshot, stored + fanned out
+//   host   -> DO : {t:'state', snapshot, store?} display snapshot, stored + fanned
+//                  out; store:false skips the storage write (additive, Nov
+//                  2026) for hosts that re-send their state to each joiner
+//                  themselves, so late joiners' welcome carries no snapshot
 //                  {t:'arm'} / {t:'disarm'} open/close the buzzers
 //                  {t:'answer_result', name, result, prompt?} verdict for a
 //                  typed answer, broadcast to everyone
@@ -141,6 +144,34 @@ export class RoomDO {
     this.ctx = ctx;
     this.env = env;
     this.pending = null; // in-flight buzz collection window (in-memory only)
+    this.armed = undefined; // buzzers open? lazily recovered from socket attachments
+  }
+
+  // ---------- buzzers open / closed ----------
+  // Held in memory and mirrored onto every socket's attachment rather than
+  // storage: attachments survive hibernation without billing, while a
+  // storage put per arm, disarm and buzz was a large share of a room's
+  // billed row writes. A room with no sockets has no one to buzz, so
+  // losing the flag along with the last socket is harmless.
+  armedNow() {
+    if (this.armed === undefined) {
+      this.armed = false;
+      for (const ws of this.ctx.getWebSockets()) {
+        const a = ws.deserializeAttachment() || {};
+        if ('armed' in a) { this.armed = !!a.armed; break; }
+      }
+    }
+    return this.armed;
+  }
+
+  setArmed(v) {
+    this.armed = v;
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() || {};
+      if (a.armed === v) continue;
+      a.armed = v;
+      try { ws.serializeAttachment(a); } catch (e) { /* closing */ }
+    }
   }
 
   /** Any activity pushes the self-destruct alarm back by the TTL. */
@@ -165,6 +196,7 @@ export class RoomDO {
         return new Response('room code in use', { status: 409 });
       }
       await this.ctx.storage.deleteAll();   // expired leftover state, if any
+      this.armed = false;
       await this.ctx.storage.put('createdAt', Date.now());
       await this.touch();
       return new Response('claimed');
@@ -180,16 +212,16 @@ export class RoomDO {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ name, role });
+    const armed = this.armedNow();
+    server.serializeAttachment({ name, role, armed });
 
-    const [snapshot, armed, qlog, audioManifest] = await Promise.all([
+    const [snapshot, qlog, audioManifest] = await Promise.all([
       this.ctx.storage.get('snapshot'),
-      this.ctx.storage.get('armed'),
       this.ctx.storage.get('qlog'),
       this.ctx.storage.get('audio_manifest'),
     ]);
     server.send(JSON.stringify({
-      t: 'welcome', snapshot: snapshot ?? null, armed: !!armed,
+      t: 'welcome', snapshot: snapshot ?? null, armed,
       qlog: qlog ?? [], roster: this.roster(),
       audioManifest: audioManifest ?? null,
     }));
@@ -324,13 +356,12 @@ export class RoomDO {
         this.pending.push({ ws, name: att.name, u, adj: now - this.compOf(att) });
         return;
       }
-      // Atomic window-open: the DO processes messages serially (and the
-      // input gate holds new events during the storage ops), so exactly
-      // one buzz opens the window and closes the gate for everyone who
-      // arrives after it resolves.
-      const armed = await this.ctx.storage.get('armed');
-      if (!armed) { ws.send(JSON.stringify({ t: 'rejected' })); return; }
-      await this.ctx.storage.put('armed', false);
+      // Atomic window-open: the DO processes messages serially and the
+      // check-and-close below has no await in it, so exactly one buzz
+      // opens the window and closes the gate for everyone who arrives
+      // after it resolves.
+      if (!this.armedNow()) { ws.send(JSON.stringify({ t: 'rejected' })); return; }
+      this.setArmed(false);
       this.pending = [{ ws, name: att.name, u, adj: now - this.compOf(att) }];
       // Everyone hears about the FIRST arrival immediately — the
       // moderator must stop reading now, and broadcasting phones pause
@@ -343,14 +374,14 @@ export class RoomDO {
 
     // host messages
     if (msg.t === 'state') {
-      await this.ctx.storage.put('snapshot', msg.snapshot ?? null);
+      if (msg.store !== false) await this.ctx.storage.put('snapshot', msg.snapshot ?? null);
       this.broadcast({ t: 'state', snapshot: msg.snapshot ?? null }, ws);
     } else if (msg.t === 'arm') {
-      await this.ctx.storage.put('armed', true);
+      this.setArmed(true);
       this.broadcast({ t: 'arm' }, ws);
       this.pingPlayers(); // refresh RTT estimates once per question cycle
     } else if (msg.t === 'disarm') {
-      await this.ctx.storage.put('armed', false);
+      this.setArmed(false);
       this.broadcast({ t: 'disarm' }, ws);
     } else if (msg.t === 'close') {
       // Host ends the room: everyone hears it (players stop
@@ -360,6 +391,7 @@ export class RoomDO {
       for (const s of this.ctx.getWebSockets()) {
         try { s.close(1000, 'room closed'); } catch (e) { /* closing */ }
       }
+      this.armed = false;
       await this.ctx.storage.deleteAll();
       await this.ctx.storage.deleteAlarm();
     } else if (msg.t === 'answer_result') {

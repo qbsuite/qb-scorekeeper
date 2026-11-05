@@ -235,6 +235,14 @@ for late joiners.
   consumers see identical frames. Used by library-of-stock's reader
   rooms, where every player watches the text reveal and the host
   credits (and clamps) the position the buzzer saw.
+- host→DO `{t:'state', snapshot, store}`: `store: false` (additive, Nov
+  2026) relays the snapshot without persisting it — for hosts that re-send
+  their current state whenever a player joins (the library-of-stock
+  reader does), so the DO keeps no copy and a late joiner's `welcome`
+  carries no snapshot. Omitted or true: stored as before.
+- The armed flag lives in memory, mirrored onto every socket's
+  attachment (which survives hibernation), not in storage: arm, disarm
+  and the buzz that closes the gate cost no billed row writes.
 - **Latency-equalized arbitration**: the DO pings players (`{t:'ping',
   n, ts}`, on join + each arm) and keeps a per-connection median RTT.
   The first buzz while armed disarms atomically (DO messages are
