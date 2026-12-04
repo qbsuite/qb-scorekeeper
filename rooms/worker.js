@@ -132,9 +132,13 @@ export default {
   },
 };
 
-// Rooms self-destruct after this long without any activity (message or
-// connection): the alarm wipes storage and closes sockets, so the code
-// returns to the pool with no stale state.
+// Rooms self-destruct this long after the last person leaves: the alarm
+// wipes storage, so the code returns to the pool with no stale state. The
+// alarm is set when the room empties (and at claim), never per message:
+// each setAlarm() is billed as one SQLite row written (Cloudflare's DO
+// pricing; the Free plan allows 100k a day, account-wide), and pushing it
+// back on every frame made typing, pongs and clock syncs this server's main
+// storage writer.
 const ROOM_TTL_MS = 12 * 60 * 60 * 1000;
 
 // Latency equalization tuning. The compensation cap doubles as the
@@ -186,12 +190,17 @@ export class RoomDO {
     }
   }
 
-  /** Any activity pushes the self-destruct alarm back by the TTL. */
-  touch() {
-    return this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+  /** Start the self-destruct clock. Never throws: a failed write (e.g.
+   *  the account's daily rows-written quota is used up) must not stop a
+   *  room from working; the room just lingers until a later alarm. */
+  async expireLater() {
+    try { await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS); } catch (e) { /* quota */ }
   }
 
   async alarm() {
+    // Someone came back after the room emptied: it lives on, and its clock
+    // starts again when they leave.
+    if (this.ctx.getWebSockets().length) return;
     for (const ws of this.ctx.getWebSockets()) {
       try { ws.close(1000, 'room expired'); } catch (e) { /* closing */ }
     }
@@ -210,14 +219,13 @@ export class RoomDO {
       await this.ctx.storage.deleteAll();   // expired leftover state, if any
       this.armed = false;
       await this.ctx.storage.put('createdAt', Date.now());
-      await this.touch();
+      await this.expireLater();   // a code claimed but never joined expires too
       return new Response('claimed');
     }
 
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('expected websocket', { status: 426 });
     }
-    await this.touch();
     const name = (url.searchParams.get('name') || 'guest').slice(0, 40);
     const role = url.searchParams.get('role') === 'host' ? 'host' : 'player';
 
@@ -327,7 +335,6 @@ export class RoomDO {
     let msg;
     try { msg = JSON.parse(raw); } catch (e) { return; }
     const att = ws.deserializeAttachment() || {};
-    await this.touch();
 
     if (msg.t === 'chat') {
       const text = String(msg.text ?? '').trim().slice(0, 300);
@@ -462,8 +469,12 @@ export class RoomDO {
     }
   }
 
-  webSocketClose(ws) {
+  async webSocketClose(ws) {
     const att = ws.deserializeAttachment() || {};
     this.broadcast({ t: 'leave', name: att.name, role: att.role }, ws);
+    // The last one out starts the self-destruct clock.
+    if (!this.ctx.getWebSockets().some(s => s !== ws && s.readyState === 1)) await this.expireLater();
   }
+
+  async webSocketError(ws) { await this.webSocketClose(ws); }
 }

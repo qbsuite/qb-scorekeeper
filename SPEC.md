@@ -232,9 +232,11 @@ for late joiners.
   non-negative integer reveal-unit index; additive, Nov 2026): the DO
   relays it untouched as `u` on `buzz_pending` and the winning `buzz`,
   and omits the field entirely for position-less buzzes, so existing
-  consumers see identical frames. Used by library-of-stock's reader
+  consumers see identical frames. Added for library-of-stock's reader
   rooms, where every player watches the text reveal and the host
-  credits (and clamps) the position the buzzer saw.
+  credits (and clamps) the position the buzzer saw. (The reader moved
+  to its own server-authoritative room server in Dec 2026; this field,
+  `store:false`, `request`, `chat` and `typing` stay, all additive.)
 - host→DO `{t:'state', snapshot, store}`: `store: false` (additive, Nov
   2026) relays the snapshot without persisting it — for hosts that re-send
   their current state whenever a player joins (the library-of-stock
@@ -254,6 +256,13 @@ for late joiners.
 - The armed flag lives in memory, mirrored onto every socket's
   attachment (which survives hibernation), not in storage: arm, disarm
   and the buzz that closes the gate cost no billed row writes.
+- **Expiry**: a room's storage is wiped 12 h after its last connection
+  closes (one alarm, set when the room empties and at claim; a room
+  someone rejoins lives on). Messages never write storage for this:
+  `setAlarm` bills as a row written, and pushing it back per frame made
+  typing/pong/sync the server's largest storage writer (Dec 2026). The
+  alarm write never blocks a message, even when the account's daily
+  row-write quota is spent.
 - **Latency-equalized arbitration**: the DO pings players (`{t:'ping',
   n, ts}`, on join + each arm) and keeps a per-connection median RTT.
   The first buzz while armed disarms atomically (DO messages are
